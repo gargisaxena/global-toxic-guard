@@ -13,7 +13,7 @@ import { ResultCard } from "@/components/ResultCard";
 
 const MAX_TOTAL = 10_000;
 const CLIENT_CHUNK = 200; // sent per edge function call (server fan-outs internally)
-const CLIENT_PARALLEL = 3; // concurrent edge function calls
+const CLIENT_PARALLEL = 1; // serialize edge calls to stay under AI gateway rate limits
 
 const SAMPLES = [
   "Thanks for sharing this — really useful perspective!",
