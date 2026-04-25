@@ -8,8 +8,9 @@ import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { Shield, Sparkles, Upload, Download, Loader2, Globe, AlertTriangle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { LABELS, type Prediction } from "@/lib/types";
+import { LABELS, type Label, type Prediction } from "@/lib/types";
 import { ResultCard } from "@/components/ResultCard";
+import { MetricsPanel } from "@/components/MetricsPanel";
 
 const MAX_TOTAL = 10_000;
 const CLIENT_CHUNK = 200; // sent per edge function call; server fans out internally
@@ -30,6 +31,7 @@ export default function Index() {
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [results, setResults] = useState<{ text: string; pred: Prediction }[]>([]);
+  const [truths, setTruths] = useState<Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }>>([]);
 
   const classify = useCallback(async (texts: string[]) => {
     const cleaned = texts.map((t) => t.trim()).filter(Boolean);
