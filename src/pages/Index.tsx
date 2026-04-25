@@ -215,16 +215,12 @@ export default function Index() {
 
   const downloadCsv = () => {
     if (!results.length) return;
-    const header = ["text", "language", "max_score", "verdict", ...LABELS, "explanation"];
+    const header = ["text", "label"];
     const rows = results.map(({ text, pred }) => {
       const max = Math.max(...LABELS.map((l) => pred.scores[l] ?? 0));
-      const verdict = max < 0.2 ? "safe" : max < 0.5 ? "mild" : max < 0.75 ? "moderate" : max < 0.9 ? "high" : "critical";
-      const cells = [
-        text, pred.language ?? "", max.toFixed(4), verdict,
-        ...LABELS.map((l) => (pred.scores[l] ?? 0).toFixed(4)),
-        pred.explanation ?? "",
-      ];
-      return cells.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",");
+      // toxic (1) when verdict is moderate/high/critical (max >= 0.5); safe (0) otherwise
+      const label = max >= 0.5 ? 1 : 0;
+      return `"${String(text).replace(/"/g, '""')}",${label}`;
     });
     const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
