@@ -274,11 +274,30 @@ export default function Index() {
               <Download className="w-4 h-4 mr-2" /> Export CSV
             </Button>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {results.map((r, i) => (
-              <ResultCard key={i} index={i} text={r.text} prediction={r.pred} />
-            ))}
-          </div>
+          {(() => {
+            const VISIBLE_LIMIT = 200;
+            const sorted = [...results].sort((a, b) => {
+              const ma = Math.max(...LABELS.map((l) => a.pred.scores[l] ?? 0));
+              const mb = Math.max(...LABELS.map((l) => b.pred.scores[l] ?? 0));
+              return mb - ma;
+            });
+            const shown = sorted.slice(0, VISIBLE_LIMIT);
+            return (
+              <>
+                {results.length > VISIBLE_LIMIT && (
+                  <p className="text-xs text-muted-foreground mb-3">
+                    Showing top {VISIBLE_LIMIT} most-toxic of {results.length.toLocaleString()} analyzed.
+                    Export CSV for the full set.
+                  </p>
+                )}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {shown.map((r, i) => (
+                    <ResultCard key={i} index={i} text={r.text} prediction={r.pred} />
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </section>
       )}
 
