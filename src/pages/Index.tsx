@@ -219,19 +219,19 @@ export default function Index() {
               <Textarea
                 value={batch}
                 onChange={(e) => setBatch(e.target.value)}
-                placeholder={"One comment per line, or upload a CSV with a 'text' or 'comment_text' column.\nMax 50 per request."}
+                placeholder={"One comment per line, or upload a CSV with a 'text' or 'comment_text' column.\nUp to 10,000 per run."}
                 className="min-h-[200px] bg-secondary/40 border-border/60 resize-y font-mono text-sm"
               />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <label className="inline-flex">
-                    <input type="file" accept=".csv,.txt" onChange={onFile} className="hidden" />
+                    <input type="file" accept=".csv,.txt" onChange={onFile} className="hidden" disabled={loading} />
                     <span className="inline-flex items-center text-xs px-3 py-2 rounded-md border border-border/60 hover:border-primary/60 cursor-pointer transition-colors">
                       <Upload className="w-3.5 h-3.5 mr-1.5" /> Upload CSV
                     </span>
                   </label>
-                  <span className="text-xs text-muted-foreground">
-                    {batch.split(/\n/).filter((l) => l.trim()).length} / 50 lines
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {batch.split(/\n/).filter((l) => l.trim()).length.toLocaleString()} / {MAX_TOTAL.toLocaleString()} lines
                   </span>
                 </div>
                 <Button onClick={() => classify(batch.split(/\n/))} disabled={loading || !batch.trim()}
@@ -239,6 +239,16 @@ export default function Index() {
                   {loading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Analyzing</> : <>Classify batch <Sparkles className="w-4 h-4 ml-2" /></>}
                 </Button>
               </div>
+
+              {loading && progress.total > 1 && (
+                <div className="space-y-1.5 pt-2">
+                  <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
+                    <span>Processing in batches of {CLIENT_CHUNK}…</span>
+                    <span>{progress.done.toLocaleString()} / {progress.total.toLocaleString()}</span>
+                  </div>
+                  <Progress value={progress.total ? (progress.done / progress.total) * 100 : 0} className="h-1.5" />
+                </div>
+              )}
             </TabsContent>
           </Tabs>
         </Card>
