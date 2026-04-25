@@ -64,8 +64,10 @@ export default function Index() {
   const [batch, setBatch] = useState("");
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [results, setResults] = useState<{ text: string; pred: Prediction }[]>([]);
+  const [results, setResults] = useState<{ text: string; pred: Prediction; id?: string }[]>([]);
   const [truths, setTruths] = useState<Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }>>([]);
+  const [ids, setIds] = useState<string[]>([]);
+  const [binaryThreshold, setBinaryThreshold] = useState(0.5);
 
   const classify = useCallback(async (texts: string[]) => {
     const cleaned = texts.map((t) => t.trim()).filter(Boolean);
