@@ -161,6 +161,7 @@ export default function Index() {
     const textCol = hasHeader
       ? header.findIndex((h) => h === "text" || h === "comment" || h === "comment_text")
       : 0;
+    const idCol = hasHeader ? header.findIndex((h) => h === "id" || h === "comment_id") : -1;
 
     // Map ground-truth columns by name when a header is present.
     const truthCols: Partial<Record<Label | "toxic_binary", number>> = {};
@@ -177,11 +178,14 @@ export default function Index() {
     const limited = dataRows.slice(0, MAX_TOTAL);
 
     const texts: string[] = [];
+    const idList: string[] = [];
     const truthRows: Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }> = [];
-    for (const r of limited) {
+    for (let ri = 0; ri < limited.length; ri++) {
+      const r = limited[ri];
       const t = (r[textCol] ?? "").trim();
       if (!t) continue;
       texts.push(t);
+      idList.push(idCol >= 0 ? (r[idCol] ?? "").trim() || String(ri) : String(ri));
       const truth: Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 } = {};
       for (const l of LABELS) {
         const ci = truthCols[l];
@@ -199,9 +203,11 @@ export default function Index() {
 
     setBatch(texts.join("\n"));
     setTruths(truthRows);
+    setIds(idList);
     const labelCount = Object.keys(truthCols).length;
     toast.info(
       `Loaded ${texts.length.toLocaleString()} rows from ${f.name}` +
+        (idCol >= 0 ? " · id column detected" : "") +
         (labelCount ? ` · ${labelCount} ground-truth column${labelCount === 1 ? "" : "s"} detected` : ""),
     );
     e.target.value = "";
