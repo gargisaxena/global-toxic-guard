@@ -196,12 +196,19 @@ Deno.serve(async (req) => {
       CONCURRENCY,
     );
 
-    // Surface payment errors, but keep 429s as partial results so the app does not blank.
+    // Surface payment errors as data (not HTTP 402) so the preview does not blank on invoke errors.
     const rate = chunkResults.find((r) => r.status === 429);
     const pay = chunkResults.find((r) => r.status === 402);
     if (pay) {
-      return new Response(JSON.stringify({ error: "AI credits exhausted. Add funds in Settings → Workspace → Usage." }), {
-        status: 402,
+      return new Response(JSON.stringify({
+        error: "AI credits exhausted. Add funds in Settings → Cloud & AI balance.",
+        credits_exhausted: true,
+        predictions: [],
+        labels: LABELS,
+        total: comments.length,
+        returned: 0,
+        failed_chunks: chunks.length,
+      }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
