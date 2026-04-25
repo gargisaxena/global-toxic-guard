@@ -381,9 +381,25 @@ export default function Index() {
                 </div>
               )}
             </div>
-            <Button variant="outline" size="sm" onClick={downloadCsv} className="border-border/60 hover:border-primary/60">
-              <Download className="w-4 h-4 mr-2" /> Export CSV
-            </Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-border/60 text-xs">
+                <span className="text-muted-foreground">Threshold</span>
+                <input
+                  type="range" min={0.1} max={0.9} step={0.05}
+                  value={binaryThreshold}
+                  onChange={(e) => setBinaryThreshold(parseFloat(e.target.value))}
+                  className="accent-primary w-24"
+                />
+                <span className="font-mono tabular-nums w-9">{binaryThreshold.toFixed(2)}</span>
+              </div>
+              <Button variant="outline" size="sm" onClick={downloadCsv} className="border-border/60 hover:border-primary/60">
+                <Download className="w-4 h-4 mr-2" /> Full CSV
+              </Button>
+              <Button size="sm" onClick={downloadSubmission}
+                className="bg-gradient-primary text-primary-foreground hover:opacity-90 shadow-glow">
+                <Download className="w-4 h-4 mr-2" /> submission.csv (id,label)
+              </Button>
+            </div>
           </div>
           {(() => {
             const VISIBLE_LIMIT = 200;
