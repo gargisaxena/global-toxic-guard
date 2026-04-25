@@ -1,0 +1,4 @@
+project_id = "vvktfgirsryrieqctaes"
+
+[functions.classify-toxicity]
+verify_jwt = false
