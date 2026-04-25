@@ -64,8 +64,10 @@ export default function Index() {
   const [batch, setBatch] = useState("");
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
-  const [results, setResults] = useState<{ text: string; pred: Prediction }[]>([]);
+  const [results, setResults] = useState<{ text: string; pred: Prediction; id?: string }[]>([]);
   const [truths, setTruths] = useState<Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }>>([]);
+  const [ids, setIds] = useState<string[]>([]);
+  const [binaryThreshold, setBinaryThreshold] = useState(0.5);
 
   const classify = useCallback(async (texts: string[]) => {
     const cleaned = texts.map((t) => t.trim()).filter(Boolean);
@@ -159,6 +161,7 @@ export default function Index() {
     const textCol = hasHeader
       ? header.findIndex((h) => h === "text" || h === "comment" || h === "comment_text")
       : 0;
+    const idCol = hasHeader ? header.findIndex((h) => h === "id" || h === "comment_id") : -1;
 
     // Map ground-truth columns by name when a header is present.
     const truthCols: Partial<Record<Label | "toxic_binary", number>> = {};
@@ -175,11 +178,14 @@ export default function Index() {
     const limited = dataRows.slice(0, MAX_TOTAL);
 
     const texts: string[] = [];
+    const idList: string[] = [];
     const truthRows: Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }> = [];
-    for (const r of limited) {
+    for (let ri = 0; ri < limited.length; ri++) {
+      const r = limited[ri];
       const t = (r[textCol] ?? "").trim();
       if (!t) continue;
       texts.push(t);
+      idList.push(idCol >= 0 ? (r[idCol] ?? "").trim() || String(ri) : String(ri));
       const truth: Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 } = {};
       for (const l of LABELS) {
         const ci = truthCols[l];
@@ -197,9 +203,11 @@ export default function Index() {
 
     setBatch(texts.join("\n"));
     setTruths(truthRows);
+    setIds(idList);
     const labelCount = Object.keys(truthCols).length;
     toast.info(
       `Loaded ${texts.length.toLocaleString()} rows from ${f.name}` +
+        (idCol >= 0 ? " · id column detected" : "") +
         (labelCount ? ` · ${labelCount} ground-truth column${labelCount === 1 ? "" : "s"} detected` : ""),
     );
     e.target.value = "";
@@ -223,6 +231,27 @@ export default function Index() {
     const a = document.createElement("a");
     a.href = url; a.download = "toxicity_predictions.csv"; a.click();
     URL.revokeObjectURL(url);
+  };
+
+  /**
+   * Hackathon-compliant binary submission: id,label with values strictly in {0,1}.
+   * A row is toxic (1) if the max probability across labels >= binaryThreshold.
+   */
+  const downloadSubmission = () => {
+    if (!results.length) return;
+    const header = ["id", "label"];
+    const rows = results.map((r, i) => {
+      const max = Math.max(...LABELS.map((l) => r.pred.scores[l] ?? 0));
+      const label = max >= binaryThreshold ? 1 : 0;
+      const id = ids[Number(r.pred.index) - 1] ?? String(i);
+      return `"${String(id).replace(/"/g, '""')}",${label}`;
+    });
+    const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "submission.csv"; a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Submission ready: ${rows.length} rows · threshold ${binaryThreshold.toFixed(2)}`);
   };
 
   const stats = useMemo(() => {
@@ -352,9 +381,25 @@ export default function Index() {
                 </div>
               )}
             </div>
-            <Button variant="outline" size="sm" onClick={downloadCsv} className="border-border/60 hover:border-primary/60">
-              <Download className="w-4 h-4 mr-2" /> Export CSV
-            </Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-border/60 text-xs">
+                <span className="text-muted-foreground">Threshold</span>
+                <input
+                  type="range" min={0.1} max={0.9} step={0.05}
+                  value={binaryThreshold}
+                  onChange={(e) => setBinaryThreshold(parseFloat(e.target.value))}
+                  className="accent-primary w-24"
+                />
+                <span className="font-mono tabular-nums w-9">{binaryThreshold.toFixed(2)}</span>
+              </div>
+              <Button variant="outline" size="sm" onClick={downloadCsv} className="border-border/60 hover:border-primary/60">
+                <Download className="w-4 h-4 mr-2" /> Full CSV
+              </Button>
+              <Button size="sm" onClick={downloadSubmission}
+                className="bg-gradient-primary text-primary-foreground hover:opacity-90 shadow-glow">
+                <Download className="w-4 h-4 mr-2" /> submission.csv (id,label)
+              </Button>
+            </div>
           </div>
           {(() => {
             const VISIBLE_LIMIT = 200;
