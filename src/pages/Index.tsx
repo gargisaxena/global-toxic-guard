@@ -12,7 +12,7 @@ import { LABELS, type Prediction } from "@/lib/types";
 import { ResultCard } from "@/components/ResultCard";
 
 const MAX_TOTAL = 10_000;
-const CLIENT_CHUNK = 200; // sent per edge function call (server fan-outs internally)
+const CLIENT_CHUNK = 50; // sent per edge function call (server processes conservatively)
 const CLIENT_PARALLEL = 1; // serialize edge calls to stay under AI gateway rate limits
 
 const SAMPLES = [
@@ -80,6 +80,7 @@ export default function Index() {
               collected[abs] = { text: cleaned[abs], pred: { ...p, index: abs + 1 } };
             }
           }
+          if (data?.rate_limited) failedChunks++;
           setProgress((prev) => ({ ...prev, done: Math.min(prev.done + c.items.length, cleaned.length) }));
         } catch (e) {
           failedChunks++;

@@ -87,9 +87,9 @@ async function classifyChunk(
     tool_choice: { type: "function", function: { name: "submit_predictions" } },
   });
 
-  // Retry transient 429s with exponential backoff + jitter.
+  // Retry transient 429s with conservative exponential backoff + jitter.
   let resp: Response | null = null;
-  const MAX_ATTEMPTS = 4;
+  const MAX_ATTEMPTS = 6;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     resp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
@@ -98,7 +98,7 @@ async function classifyChunk(
     });
     if (resp.status !== 429) break;
     if (attempt === MAX_ATTEMPTS - 1) break;
-    const backoff = Math.min(8000, 600 * Math.pow(2, attempt)) + Math.random() * 400;
+    const backoff = Math.min(30000, 2000 * Math.pow(2, attempt)) + Math.random() * 1000;
     console.warn(`429 from gateway, retry ${attempt + 1}/${MAX_ATTEMPTS - 1} in ${Math.round(backoff)}ms`);
     await sleep(backoff);
   }
@@ -146,8 +146,8 @@ async function runWithConcurrency<T, R>(
 }
 
 const MAX_TOTAL = 10_000;
-const CHUNK_SIZE = 25;
-const CONCURRENCY = 3;
+const CHUNK_SIZE = 50;
+const CONCURRENCY = 1;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
@@ -185,14 +185,8 @@ Deno.serve(async (req) => {
       CONCURRENCY,
     );
 
-    // Surface fatal upstream errors (rate limit / payment) as soon as any chunk hits them.
+    // Surface payment errors, but keep 429s as partial results so the app does not blank.
     const rate = chunkResults.find((r) => r.status === 429);
-    if (rate) {
-      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please retry shortly." }), {
-        status: 429,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
     const pay = chunkResults.find((r) => r.status === 402);
     if (pay) {
       return new Response(JSON.stringify({ error: "AI credits exhausted. Add funds in Settings → Workspace → Usage." }), {
@@ -213,6 +207,8 @@ Deno.serve(async (req) => {
         total: comments.length,
         returned: predictions.length,
         failed_chunks: failed,
+        rate_limited: Boolean(rate),
+        message: rate ? "Some comments were skipped because the AI service is rate limited. Retry the failed rows later." : undefined,
       }),
       { headers: { ...corsHeaders, "Content-Type": "application/json" } },
     );
