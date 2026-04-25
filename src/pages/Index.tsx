@@ -338,6 +338,7 @@ export default function Index() {
       {/* Results */}
       {results.length > 0 && (
         <section className="container max-w-6xl pb-20">
+          <MetricsPanel predictions={results} truths={truths} />
           <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
             <div className="flex items-center gap-3">
               <h2 className="text-2xl font-semibold">Results</h2>
