@@ -4,11 +4,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { Shield, Sparkles, Upload, Download, Loader2, Globe, AlertTriangle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { LABELS, type Prediction } from "@/lib/types";
 import { ResultCard } from "@/components/ResultCard";
+
+const MAX_TOTAL = 10_000;
+const CLIENT_CHUNK = 200; // sent per edge function call (server fan-outs internally)
+const CLIENT_PARALLEL = 3; // concurrent edge function calls
 
 const SAMPLES = [
   "Thanks for sharing this — really useful perspective!",
@@ -23,6 +28,7 @@ export default function Index() {
   const [single, setSingle] = useState("");
   const [batch, setBatch] = useState("");
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [results, setResults] = useState<{ text: string; pred: Prediction }[]>([]);
 
   const classify = useCallback(async (texts: string[]) => {
@@ -31,30 +37,70 @@ export default function Index() {
       toast.error("Enter at least one comment.");
       return;
     }
-    if (cleaned.length > 50) {
-      toast.error("Max 50 comments per batch.");
+    if (cleaned.length > MAX_TOTAL) {
+      toast.error(`Max ${MAX_TOTAL.toLocaleString()} comments per run.`);
       return;
     }
     setLoading(true);
-    try {
-      const { data, error } = await supabase.functions.invoke("classify-toxicity", {
-        body: { comments: cleaned },
-      });
-      if (error) {
-        const status = (error as any).context?.response?.status;
-        if (status === 429) toast.error("Rate limit hit — try again in a moment.");
-        else if (status === 402) toast.error("AI credits exhausted. Add funds in Settings → Workspace → Usage.");
-        else toast.error(error.message || "Classification failed");
-        return;
+    setResults([]);
+    setProgress({ done: 0, total: cleaned.length });
+
+    const chunks: { items: string[]; offset: number }[] = [];
+    for (let i = 0; i < cleaned.length; i += CLIENT_CHUNK) {
+      chunks.push({ items: cleaned.slice(i, i + CLIENT_CHUNK), offset: i });
+    }
+
+    const collected: { text: string; pred: Prediction }[] = new Array(cleaned.length);
+    let fatal: string | null = null;
+    let failedChunks = 0;
+    let cursor = 0;
+
+    const runOne = async () => {
+      while (true) {
+        if (fatal) return;
+        const idx = cursor++;
+        if (idx >= chunks.length) return;
+        const c = chunks[idx];
+        try {
+          const { data, error } = await supabase.functions.invoke("classify-toxicity", {
+            body: { comments: c.items },
+          });
+          if (error) {
+            const status = (error as any).context?.response?.status;
+            if (status === 429) fatal = "Rate limit hit — try again in a moment.";
+            else if (status === 402) fatal = "AI credits exhausted. Add funds in Settings → Workspace → Usage.";
+            else failedChunks++;
+            continue;
+          }
+          const preds: Prediction[] = data?.predictions ?? [];
+          for (const p of preds) {
+            // server returns absolute 1-based index thanks to offset bookkeeping
+            const abs = Number(p.index) - 1;
+            if (abs >= 0 && abs < cleaned.length) {
+              collected[abs] = { text: cleaned[abs], pred: { ...p, index: abs + 1 } };
+            }
+          }
+          setProgress((prev) => ({ ...prev, done: Math.min(prev.done + c.items.length, cleaned.length) }));
+        } catch (e) {
+          failedChunks++;
+          console.error("chunk failed", e);
+        }
       }
-      const preds: Prediction[] = data?.predictions ?? [];
-      const sorted = [...preds].sort((a, b) => a.index - b.index);
-      const merged = sorted.map((p, i) => ({ text: cleaned[p.index - 1] ?? cleaned[i] ?? "", pred: p }));
-      setResults(merged);
-      toast.success(`Classified ${merged.length} comment${merged.length === 1 ? "" : "s"}.`);
-    } catch (e) {
-      console.error(e);
-      toast.error(e instanceof Error ? e.message : "Unexpected error");
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(CLIENT_PARALLEL, chunks.length) }, runOne));
+      if (fatal) {
+        toast.error(fatal);
+      } else {
+        const filled = collected.filter(Boolean);
+        setResults(filled);
+        if (failedChunks > 0) {
+          toast.warning(`Classified ${filled.length}/${cleaned.length} — ${failedChunks} chunk(s) failed.`);
+        } else {
+          toast.success(`Classified ${filled.length.toLocaleString()} comment${filled.length === 1 ? "" : "s"}.`);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -73,8 +119,8 @@ export default function Index() {
     });
     // skip header if it looks like one
     if (parsed.length > 1 && /^(text|comment|comment_text)$/i.test(parsed[0])) parsed.shift();
-    setBatch(parsed.slice(0, 50).join("\n"));
-    toast.info(`Loaded ${Math.min(parsed.length, 50)} rows from ${f.name}`);
+    setBatch(parsed.slice(0, MAX_TOTAL).join("\n"));
+    toast.info(`Loaded ${Math.min(parsed.length, MAX_TOTAL).toLocaleString()} rows from ${f.name}`);
     e.target.value = "";
   };
 
@@ -173,19 +219,19 @@ export default function Index() {
               <Textarea
                 value={batch}
                 onChange={(e) => setBatch(e.target.value)}
-                placeholder={"One comment per line, or upload a CSV with a 'text' or 'comment_text' column.\nMax 50 per request."}
+                placeholder={"One comment per line, or upload a CSV with a 'text' or 'comment_text' column.\nUp to 10,000 per run."}
                 className="min-h-[200px] bg-secondary/40 border-border/60 resize-y font-mono text-sm"
               />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <label className="inline-flex">
-                    <input type="file" accept=".csv,.txt" onChange={onFile} className="hidden" />
+                    <input type="file" accept=".csv,.txt" onChange={onFile} className="hidden" disabled={loading} />
                     <span className="inline-flex items-center text-xs px-3 py-2 rounded-md border border-border/60 hover:border-primary/60 cursor-pointer transition-colors">
                       <Upload className="w-3.5 h-3.5 mr-1.5" /> Upload CSV
                     </span>
                   </label>
-                  <span className="text-xs text-muted-foreground">
-                    {batch.split(/\n/).filter((l) => l.trim()).length} / 50 lines
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {batch.split(/\n/).filter((l) => l.trim()).length.toLocaleString()} / {MAX_TOTAL.toLocaleString()} lines
                   </span>
                 </div>
                 <Button onClick={() => classify(batch.split(/\n/))} disabled={loading || !batch.trim()}
@@ -193,6 +239,16 @@ export default function Index() {
                   {loading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Analyzing</> : <>Classify batch <Sparkles className="w-4 h-4 ml-2" /></>}
                 </Button>
               </div>
+
+              {loading && progress.total > 1 && (
+                <div className="space-y-1.5 pt-2">
+                  <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
+                    <span>Processing in batches of {CLIENT_CHUNK}…</span>
+                    <span>{progress.done.toLocaleString()} / {progress.total.toLocaleString()}</span>
+                  </div>
+                  <Progress value={progress.total ? (progress.done / progress.total) * 100 : 0} className="h-1.5" />
+                </div>
+              )}
             </TabsContent>
           </Tabs>
         </Card>
@@ -218,11 +274,30 @@ export default function Index() {
               <Download className="w-4 h-4 mr-2" /> Export CSV
             </Button>
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {results.map((r, i) => (
-              <ResultCard key={i} index={i} text={r.text} prediction={r.pred} />
-            ))}
-          </div>
+          {(() => {
+            const VISIBLE_LIMIT = 200;
+            const sorted = [...results].sort((a, b) => {
+              const ma = Math.max(...LABELS.map((l) => a.pred.scores[l] ?? 0));
+              const mb = Math.max(...LABELS.map((l) => b.pred.scores[l] ?? 0));
+              return mb - ma;
+            });
+            const shown = sorted.slice(0, VISIBLE_LIMIT);
+            return (
+              <>
+                {results.length > VISIBLE_LIMIT && (
+                  <p className="text-xs text-muted-foreground mb-3">
+                    Showing top {VISIBLE_LIMIT} most-toxic of {results.length.toLocaleString()} analyzed.
+                    Export CSV for the full set.
+                  </p>
+                )}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {shown.map((r, i) => (
+                    <ResultCard key={i} index={i} text={r.text} prediction={r.pred} />
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </section>
       )}
 
