@@ -30,6 +30,113 @@ Also detect:
 
 Return calibrated probabilities — for clearly benign comments most labels should be very low (< 0.05).`;
 
+const LABEL_TOOL = {
+  type: "function" as const,
+  function: {
+    name: "submit_predictions",
+    description: "Return per-comment multi-label toxicity predictions in input order.",
+    parameters: {
+      type: "object",
+      properties: {
+        predictions: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              index: { type: "number", description: "1-based input index" },
+              language: { type: "string" },
+              scores: {
+                type: "object",
+                properties: Object.fromEntries(
+                  LABELS.map((l) => [l, { type: "number", minimum: 0, maximum: 1 }]),
+                ),
+                required: [...LABELS],
+                additionalProperties: false,
+              },
+              explanation: { type: "string" },
+            },
+            required: ["index", "language", "scores", "explanation"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["predictions"],
+      additionalProperties: false,
+    },
+  },
+};
+
+async function classifyChunk(
+  chunk: string[],
+  offset: number,
+  apiKey: string,
+): Promise<{ predictions: any[]; error?: string; status?: number }> {
+  const numbered = chunk
+    .map((c, i) => `[${i + 1}] ${String(c).slice(0, 2000)}`)
+    .join("\n\n");
+
+  const resp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "google/gemini-2.5-flash",
+      messages: [
+        { role: "system", content: SYSTEM },
+        { role: "user", content: `Classify these ${chunk.length} comments:\n\n${numbered}` },
+      ],
+      tools: [LABEL_TOOL],
+      tool_choice: { type: "function", function: { name: "submit_predictions" } },
+    }),
+  });
+
+  if (!resp.ok) {
+    const txt = await resp.text().catch(() => "");
+    console.error(`AI gateway ${resp.status}`, txt.slice(0, 300));
+    return { predictions: [], error: txt || `status ${resp.status}`, status: resp.status };
+  }
+
+  const data = await resp.json();
+  const args = data.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments;
+  if (!args) return { predictions: [], error: "no tool call", status: 500 };
+
+  try {
+    const parsed = JSON.parse(args);
+    // Re-key indexes back to absolute position in the original payload
+    const preds = (parsed.predictions ?? []).map((p: any) => ({
+      ...p,
+      index: offset + Number(p.index),
+    }));
+    return { predictions: preds };
+  } catch (e) {
+    return { predictions: [], error: "invalid JSON from model", status: 500 };
+  }
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  worker: (item: T, i: number) => Promise<R>,
+  concurrency: number,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (true) {
+      const i = cursor++;
+      if (i >= items.length) return;
+      results[i] = await worker(items[i], i);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+const MAX_TOTAL = 10_000;
+const CHUNK_SIZE = 25;
+const CONCURRENCY = 8;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -41,8 +148,8 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    if (comments.length > 50) {
-      return new Response(JSON.stringify({ error: "max 50 comments per request" }), {
+    if (comments.length > MAX_TOTAL) {
+      return new Response(JSON.stringify({ error: `max ${MAX_TOTAL} comments per request` }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -51,93 +158,52 @@ Deno.serve(async (req) => {
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY not configured");
 
-    // Number comments so the model returns aligned predictions
-    const numbered = comments
-      .map((c: string, i: number) => `[${i + 1}] ${String(c).slice(0, 2000)}`)
-      .join("\n\n");
+    // Split into chunks of CHUNK_SIZE; each chunk knows its absolute offset.
+    const chunks: { items: string[]; offset: number }[] = [];
+    for (let i = 0; i < comments.length; i += CHUNK_SIZE) {
+      chunks.push({ items: comments.slice(i, i + CHUNK_SIZE), offset: i });
+    }
 
-    const tool = {
-      type: "function",
-      function: {
-        name: "submit_predictions",
-        description: "Return per-comment multi-label toxicity predictions in input order.",
-        parameters: {
-          type: "object",
-          properties: {
-            predictions: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  index: { type: "number", description: "1-based input index" },
-                  language: { type: "string" },
-                  scores: {
-                    type: "object",
-                    properties: Object.fromEntries(
-                      LABELS.map((l) => [l, { type: "number", minimum: 0, maximum: 1 }]),
-                    ),
-                    required: [...LABELS],
-                    additionalProperties: false,
-                  },
-                  explanation: { type: "string" },
-                },
-                required: ["index", "language", "scores", "explanation"],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ["predictions"],
-          additionalProperties: false,
-        },
-      },
-    };
+    console.log(`classify: ${comments.length} comments in ${chunks.length} chunks (concurrency=${CONCURRENCY})`);
+    const t0 = Date.now();
 
-    const aiResp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "google/gemini-2.5-flash",
-        messages: [
-          { role: "system", content: SYSTEM },
-          { role: "user", content: `Classify these ${comments.length} comments:\n\n${numbered}` },
-        ],
-        tools: [tool],
-        tool_choice: { type: "function", function: { name: "submit_predictions" } },
-      }),
-    });
+    const chunkResults = await runWithConcurrency(
+      chunks,
+      (c) => classifyChunk(c.items, c.offset, LOVABLE_API_KEY),
+      CONCURRENCY,
+    );
 
-    if (!aiResp.ok) {
-      if (aiResp.status === 429) {
-        return new Response(JSON.stringify({ error: "Rate limit exceeded. Please retry shortly." }), {
-          status: 429,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      if (aiResp.status === 402) {
-        return new Response(JSON.stringify({ error: "AI credits exhausted. Add funds in Settings → Workspace → Usage." }), {
-          status: 402,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      const txt = await aiResp.text();
-      console.error("AI gateway error", aiResp.status, txt);
-      return new Response(JSON.stringify({ error: "AI gateway error" }), {
-        status: 500,
+    // Surface fatal upstream errors (rate limit / payment) as soon as any chunk hits them.
+    const rate = chunkResults.find((r) => r.status === 429);
+    if (rate) {
+      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please retry shortly." }), {
+        status: 429,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    const pay = chunkResults.find((r) => r.status === 402);
+    if (pay) {
+      return new Response(JSON.stringify({ error: "AI credits exhausted. Add funds in Settings → Workspace → Usage." }), {
+        status: 402,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const data = await aiResp.json();
-    const args = data.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments;
-    if (!args) throw new Error("No tool call returned by model");
-    const parsed = JSON.parse(args);
+    const predictions = chunkResults.flatMap((r) => r.predictions);
+    const failed = chunkResults.filter((r) => r.error).length;
 
-    return new Response(JSON.stringify({ predictions: parsed.predictions, labels: LABELS }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    console.log(`classify done in ${Date.now() - t0}ms — ${predictions.length}/${comments.length} predicted, ${failed} failed chunk(s)`);
+
+    return new Response(
+      JSON.stringify({
+        predictions,
+        labels: LABELS,
+        total: comments.length,
+        returned: predictions.length,
+        failed_chunks: failed,
+      }),
+      { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+    );
   } catch (e) {
     console.error("classify error:", e);
     const msg = e instanceof Error ? e.message : "Unknown error";
