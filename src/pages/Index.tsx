@@ -4,11 +4,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { Shield, Sparkles, Upload, Download, Loader2, Globe, AlertTriangle } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { LABELS, type Prediction } from "@/lib/types";
 import { ResultCard } from "@/components/ResultCard";
+
+const MAX_TOTAL = 10_000;
+const CLIENT_CHUNK = 200; // sent per edge function call (server fan-outs internally)
+const CLIENT_PARALLEL = 3; // concurrent edge function calls
 
 const SAMPLES = [
   "Thanks for sharing this — really useful perspective!",
@@ -23,6 +28,7 @@ export default function Index() {
   const [single, setSingle] = useState("");
   const [batch, setBatch] = useState("");
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [results, setResults] = useState<{ text: string; pred: Prediction }[]>([]);
 
   const classify = useCallback(async (texts: string[]) => {
@@ -31,30 +37,70 @@ export default function Index() {
       toast.error("Enter at least one comment.");
       return;
     }
-    if (cleaned.length > 50) {
-      toast.error("Max 50 comments per batch.");
+    if (cleaned.length > MAX_TOTAL) {
+      toast.error(`Max ${MAX_TOTAL.toLocaleString()} comments per run.`);
       return;
     }
     setLoading(true);
-    try {
-      const { data, error } = await supabase.functions.invoke("classify-toxicity", {
-        body: { comments: cleaned },
-      });
-      if (error) {
-        const status = (error as any).context?.response?.status;
-        if (status === 429) toast.error("Rate limit hit — try again in a moment.");
-        else if (status === 402) toast.error("AI credits exhausted. Add funds in Settings → Workspace → Usage.");
-        else toast.error(error.message || "Classification failed");
-        return;
+    setResults([]);
+    setProgress({ done: 0, total: cleaned.length });
+
+    const chunks: { items: string[]; offset: number }[] = [];
+    for (let i = 0; i < cleaned.length; i += CLIENT_CHUNK) {
+      chunks.push({ items: cleaned.slice(i, i + CLIENT_CHUNK), offset: i });
+    }
+
+    const collected: { text: string; pred: Prediction }[] = new Array(cleaned.length);
+    let fatal: string | null = null;
+    let failedChunks = 0;
+    let cursor = 0;
+
+    const runOne = async () => {
+      while (true) {
+        if (fatal) return;
+        const idx = cursor++;
+        if (idx >= chunks.length) return;
+        const c = chunks[idx];
+        try {
+          const { data, error } = await supabase.functions.invoke("classify-toxicity", {
+            body: { comments: c.items },
+          });
+          if (error) {
+            const status = (error as any).context?.response?.status;
+            if (status === 429) fatal = "Rate limit hit — try again in a moment.";
+            else if (status === 402) fatal = "AI credits exhausted. Add funds in Settings → Workspace → Usage.";
+            else failedChunks++;
+            continue;
+          }
+          const preds: Prediction[] = data?.predictions ?? [];
+          for (const p of preds) {
+            // server returns absolute 1-based index thanks to offset bookkeeping
+            const abs = Number(p.index) - 1;
+            if (abs >= 0 && abs < cleaned.length) {
+              collected[abs] = { text: cleaned[abs], pred: { ...p, index: abs + 1 } };
+            }
+          }
+          setProgress((prev) => ({ ...prev, done: Math.min(prev.done + c.items.length, cleaned.length) }));
+        } catch (e) {
+          failedChunks++;
+          console.error("chunk failed", e);
+        }
       }
-      const preds: Prediction[] = data?.predictions ?? [];
-      const sorted = [...preds].sort((a, b) => a.index - b.index);
-      const merged = sorted.map((p, i) => ({ text: cleaned[p.index - 1] ?? cleaned[i] ?? "", pred: p }));
-      setResults(merged);
-      toast.success(`Classified ${merged.length} comment${merged.length === 1 ? "" : "s"}.`);
-    } catch (e) {
-      console.error(e);
-      toast.error(e instanceof Error ? e.message : "Unexpected error");
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(CLIENT_PARALLEL, chunks.length) }, runOne));
+      if (fatal) {
+        toast.error(fatal);
+      } else {
+        const filled = collected.filter(Boolean);
+        setResults(filled);
+        if (failedChunks > 0) {
+          toast.warning(`Classified ${filled.length}/${cleaned.length} — ${failedChunks} chunk(s) failed.`);
+        } else {
+          toast.success(`Classified ${filled.length.toLocaleString()} comment${filled.length === 1 ? "" : "s"}.`);
+        }
+      }
     } finally {
       setLoading(false);
     }
