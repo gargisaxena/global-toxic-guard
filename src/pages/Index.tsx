@@ -119,8 +119,8 @@ export default function Index() {
     });
     // skip header if it looks like one
     if (parsed.length > 1 && /^(text|comment|comment_text)$/i.test(parsed[0])) parsed.shift();
-    setBatch(parsed.slice(0, 50).join("\n"));
-    toast.info(`Loaded ${Math.min(parsed.length, 50)} rows from ${f.name}`);
+    setBatch(parsed.slice(0, MAX_TOTAL).join("\n"));
+    toast.info(`Loaded ${Math.min(parsed.length, MAX_TOTAL).toLocaleString()} rows from ${f.name}`);
     e.target.value = "";
   };
 
