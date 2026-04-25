@@ -66,6 +66,8 @@ const LABEL_TOOL = {
   },
 };
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function classifyChunk(
   chunk: string[],
   offset: number,
@@ -75,27 +77,37 @@ async function classifyChunk(
     .map((c, i) => `[${i + 1}] ${String(c).slice(0, 2000)}`)
     .join("\n\n");
 
-  const resp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "google/gemini-2.5-flash",
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: `Classify these ${chunk.length} comments:\n\n${numbered}` },
-      ],
-      tools: [LABEL_TOOL],
-      tool_choice: { type: "function", function: { name: "submit_predictions" } },
-    }),
+  const body = JSON.stringify({
+    model: "google/gemini-2.5-flash",
+    messages: [
+      { role: "system", content: SYSTEM },
+      { role: "user", content: `Classify these ${chunk.length} comments:\n\n${numbered}` },
+    ],
+    tools: [LABEL_TOOL],
+    tool_choice: { type: "function", function: { name: "submit_predictions" } },
   });
 
-  if (!resp.ok) {
-    const txt = await resp.text().catch(() => "");
-    console.error(`AI gateway ${resp.status}`, txt.slice(0, 300));
-    return { predictions: [], error: txt || `status ${resp.status}`, status: resp.status };
+  // Retry transient 429s with exponential backoff + jitter.
+  let resp: Response | null = null;
+  const MAX_ATTEMPTS = 4;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    resp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body,
+    });
+    if (resp.status !== 429) break;
+    if (attempt === MAX_ATTEMPTS - 1) break;
+    const backoff = Math.min(8000, 600 * Math.pow(2, attempt)) + Math.random() * 400;
+    console.warn(`429 from gateway, retry ${attempt + 1}/${MAX_ATTEMPTS - 1} in ${Math.round(backoff)}ms`);
+    await sleep(backoff);
+  }
+
+  if (!resp || !resp.ok) {
+    const txt = resp ? await resp.text().catch(() => "") : "";
+    const status = resp?.status ?? 500;
+    console.error(`AI gateway ${status}`, txt.slice(0, 300));
+    return { predictions: [], error: txt || `status ${status}`, status };
   }
 
   const data = await resp.json();
