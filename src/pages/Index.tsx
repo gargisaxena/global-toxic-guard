@@ -12,8 +12,8 @@ import { LABELS, type Prediction } from "@/lib/types";
 import { ResultCard } from "@/components/ResultCard";
 
 const MAX_TOTAL = 10_000;
-const CLIENT_CHUNK = 50; // sent per edge function call (server processes conservatively)
-const CLIENT_PARALLEL = 1; // serialize edge calls to stay under AI gateway rate limits
+const CLIENT_CHUNK = 25; // sent per edge function call
+const CLIENT_PARALLEL = 4; // parallel edge calls; server fans out further
 
 const SAMPLES = [
   "Thanks for sharing this — really useful perspective!",
