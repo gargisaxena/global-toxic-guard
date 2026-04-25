@@ -25,6 +25,40 @@ const SAMPLES = [
   "What a stupid take, you're an absolute moron.",
 ];
 
+/** RFC-4180-ish CSV parser with quoted fields, embedded commas, and "" escapes. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i++; }
+        else inQuotes = false;
+      } else cell += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); cell = "";
+      if (row.some((c) => c.length)) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+function parseBinary(v: string | undefined): 0 | 1 | undefined {
+  if (v == null) return undefined;
+  const s = v.trim().toLowerCase();
+  if (s === "1" || s === "true" || s === "toxic" || s === "yes") return 1;
+  if (s === "0" || s === "false" || s === "non-toxic" || s === "nontoxic" || s === "no") return 0;
+  return undefined;
+}
+
 export default function Index() {
   const [single, setSingle] = useState("");
   const [batch, setBatch] = useState("");
