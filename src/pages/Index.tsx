@@ -233,6 +233,27 @@ export default function Index() {
     URL.revokeObjectURL(url);
   };
 
+  /**
+   * Hackathon-compliant binary submission: id,label with values strictly in {0,1}.
+   * A row is toxic (1) if the max probability across labels >= binaryThreshold.
+   */
+  const downloadSubmission = () => {
+    if (!results.length) return;
+    const header = ["id", "label"];
+    const rows = results.map((r, i) => {
+      const max = Math.max(...LABELS.map((l) => r.pred.scores[l] ?? 0));
+      const label = max >= binaryThreshold ? 1 : 0;
+      const id = ids[Number(r.pred.index) - 1] ?? String(i);
+      return `"${String(id).replace(/"/g, '""')}",${label}`;
+    });
+    const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "submission.csv"; a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Submission ready: ${rows.length} rows · threshold ${binaryThreshold.toFixed(2)}`);
+  };
+
   const stats = useMemo(() => {
     if (!results.length) return null;
     const langs = new Set(results.map((r) => r.pred.language).filter(Boolean));
