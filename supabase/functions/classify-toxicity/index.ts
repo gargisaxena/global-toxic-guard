@@ -110,7 +110,18 @@ async function classifyChunk(
     return { predictions: [], error: txt || `status ${status}`, status };
   }
 
-  const data = await resp.json();
+  const raw = await resp.text().catch(() => "");
+  if (!raw) {
+    console.error("AI gateway returned empty body");
+    return { predictions: [], error: "empty response from gateway", status: 502 };
+  }
+  let data: any;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    console.error("AI gateway returned non-JSON body:", raw.slice(0, 300));
+    return { predictions: [], error: "invalid JSON from gateway", status: 502 };
+  }
   const args = data.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments;
   if (!args) return { predictions: [], error: "no tool call", status: 500 };
 
