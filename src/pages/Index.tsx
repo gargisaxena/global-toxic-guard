@@ -13,8 +13,8 @@ import { ResultCard } from "@/components/ResultCard";
 import { MetricsPanel } from "@/components/MetricsPanel";
 
 const MAX_TOTAL = 10_000;
-const CLIENT_CHUNK = 200; // sent per edge function call; server fans out internally
-const CLIENT_PARALLEL = 4; // parallel edge invocations for big CSVs
+const CLIENT_CHUNK = 500; // sent per edge function call; server fans out internally
+const CLIENT_PARALLEL = 8; // parallel edge invocations for big CSVs
 
 const SAMPLES = [
   "Thanks for sharing this — really useful perspective!",
