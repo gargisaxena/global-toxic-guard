@@ -106,9 +106,13 @@ export default function Index() {
           if (error) {
             const status = (error as any).context?.response?.status;
             if (status === 429) fatal = "Rate limit hit — try again in a moment.";
-            else if (status === 402) fatal = "AI credits exhausted. Add funds in Settings → Workspace → Usage.";
+            else if (status === 402) fatal = "AI credits exhausted. Add funds in Settings → Cloud & AI balance.";
             else failedChunks++;
             continue;
+          }
+          if (data?.credits_exhausted) {
+            fatal = data.error ?? "AI credits exhausted. Add funds in Settings → Cloud & AI balance.";
+            return;
           }
           const preds: Prediction[] = data?.predictions ?? [];
           for (const p of preds) {
