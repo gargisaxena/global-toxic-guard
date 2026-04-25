@@ -147,7 +147,7 @@ async function runWithConcurrency<T, R>(
 
 const MAX_TOTAL = 10_000;
 const CHUNK_SIZE = 25;
-const CONCURRENCY = 8;
+const CONCURRENCY = 3;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
