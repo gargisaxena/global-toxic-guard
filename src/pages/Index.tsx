@@ -113,17 +113,61 @@ export default function Index() {
     const f = e.target.files?.[0];
     if (!f) return;
     const text = await f.text();
-    // Take first column if CSV, otherwise full lines
-    const lines = text.split(/\r?\n/).filter(Boolean);
-    const parsed = lines.map((l) => {
-      // naive: strip wrapping quotes if line is a single CSV cell
-      const m = l.match(/^"(.*)"$/);
-      return (m ? m[1] : l.split(",")[0] ?? l).replace(/""/g, '"');
-    });
-    // skip header if it looks like one
-    if (parsed.length > 1 && /^(text|comment|comment_text)$/i.test(parsed[0])) parsed.shift();
-    setBatch(parsed.slice(0, MAX_TOTAL).join("\n"));
-    toast.info(`Loaded ${Math.min(parsed.length, MAX_TOTAL).toLocaleString()} rows from ${f.name}`);
+    const rows = parseCsv(text);
+    if (!rows.length) {
+      toast.error("CSV is empty.");
+      e.target.value = "";
+      return;
+    }
+    const header = rows[0].map((h) => h.trim().toLowerCase());
+    const hasHeader =
+      header.includes("text") || header.includes("comment") || header.includes("comment_text");
+    const textCol = hasHeader
+      ? header.findIndex((h) => h === "text" || h === "comment" || h === "comment_text")
+      : 0;
+
+    // Map ground-truth columns by name when a header is present.
+    const truthCols: Partial<Record<Label | "toxic_binary", number>> = {};
+    if (hasHeader) {
+      for (const l of LABELS) {
+        const idx = header.indexOf(l);
+        if (idx >= 0) truthCols[l] = idx;
+      }
+      const binIdx = header.findIndex((h) => h === "label" || h === "toxicity" || h === "toxic_binary");
+      if (binIdx >= 0 && binIdx !== textCol) truthCols.toxic_binary = binIdx;
+    }
+
+    const dataRows = hasHeader ? rows.slice(1) : rows;
+    const limited = dataRows.slice(0, MAX_TOTAL);
+
+    const texts: string[] = [];
+    const truthRows: Array<Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 }> = [];
+    for (const r of limited) {
+      const t = (r[textCol] ?? "").trim();
+      if (!t) continue;
+      texts.push(t);
+      const truth: Partial<Record<Label, 0 | 1>> & { toxic_binary?: 0 | 1 } = {};
+      for (const l of LABELS) {
+        const ci = truthCols[l];
+        if (ci != null) {
+          const v = parseBinary(r[ci]);
+          if (v !== undefined) truth[l] = v;
+        }
+      }
+      if (truthCols.toxic_binary != null) {
+        const v = parseBinary(r[truthCols.toxic_binary]);
+        if (v !== undefined) truth.toxic_binary = v;
+      }
+      truthRows.push(truth);
+    }
+
+    setBatch(texts.join("\n"));
+    setTruths(truthRows);
+    const labelCount = Object.keys(truthCols).length;
+    toast.info(
+      `Loaded ${texts.length.toLocaleString()} rows from ${f.name}` +
+        (labelCount ? ` · ${labelCount} ground-truth column${labelCount === 1 ? "" : "s"} detected` : ""),
+    );
     e.target.value = "";
   };
 
